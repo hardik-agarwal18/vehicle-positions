@@ -2024,6 +2024,116 @@ func (q *Queries) ListActiveVehiclesByUser(ctx context.Context, userID int64) ([
 	return items, nil
 }
 
+const listArrivalForecastAccuracy = `-- name: ListArrivalForecastAccuracy :many
+WITH horizon_buckets AS (
+    SELECT generate_series(0, 4)::SMALLINT AS horizon_bucket
+),
+forecast_errors AS (
+    SELECT
+        horizon_bucket,
+        outcome_status,
+        EXTRACT(EPOCH FROM (predicted_arrival_at - actual_arrival_at))::DOUBLE PRECISION AS signed_error_seconds
+    FROM arrival_forecasts
+    WHERE forecasted_at >= $1
+      AND forecasted_at < $2
+)
+SELECT
+    b.horizon_bucket,
+    COUNT(f.horizon_bucket)::BIGINT AS total_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'observed')::BIGINT AS observed_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'pending')::BIGINT AS pending_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'unobserved')::BIGINT AS unobserved_forecasts,
+
+        CAST(
+        COALESCE(
+            AVG(ABS(f.signed_error_seconds))
+                FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS mean_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            PERCENTILE_CONT(0.5) WITHIN GROUP (
+                ORDER BY ABS(f.signed_error_seconds)
+            ) FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS median_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            PERCENTILE_CONT(0.9) WITHIN GROUP (
+                ORDER BY ABS(f.signed_error_seconds)
+            ) FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS p90_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            AVG(f.signed_error_seconds)
+                FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS mean_signed_bias_seconds
+
+FROM horizon_buckets b
+LEFT JOIN forecast_errors f
+    ON f.horizon_bucket = b.horizon_bucket
+GROUP BY b.horizon_bucket
+ORDER BY b.horizon_bucket
+`
+
+type ListArrivalForecastAccuracyParams struct {
+	StartAt pgtype.Timestamptz
+	EndAt   pgtype.Timestamptz
+}
+
+type ListArrivalForecastAccuracyRow struct {
+	HorizonBucket              int16
+	TotalForecasts             int64
+	ObservedForecasts          int64
+	PendingForecasts           int64
+	UnobservedForecasts        int64
+	MeanAbsoluteErrorSeconds   float64
+	MedianAbsoluteErrorSeconds float64
+	P90AbsoluteErrorSeconds    float64
+	MeanSignedBiasSeconds      float64
+}
+
+// Summarize forecasts created in [start_at, end_at), keeping all five horizon
+// buckets in the result even when a bucket has no forecasts.
+func (q *Queries) ListArrivalForecastAccuracy(ctx context.Context, arg ListArrivalForecastAccuracyParams) ([]ListArrivalForecastAccuracyRow, error) {
+	rows, err := q.db.Query(ctx, listArrivalForecastAccuracy, arg.StartAt, arg.EndAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListArrivalForecastAccuracyRow
+	for rows.Next() {
+		var i ListArrivalForecastAccuracyRow
+		if err := rows.Scan(
+			&i.HorizonBucket,
+			&i.TotalForecasts,
+			&i.ObservedForecasts,
+			&i.PendingForecasts,
+			&i.UnobservedForecasts,
+			&i.MeanAbsoluteErrorSeconds,
+			&i.MedianAbsoluteErrorSeconds,
+			&i.P90AbsoluteErrorSeconds,
+			&i.MeanSignedBiasSeconds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditEntries = `-- name: ListAuditEntries :many
 SELECT a.id, a.at, a.actor_id, a.actor_email, a.actor_ip, a.object_type, a.object_id, a.action,
        a.before, a.after, COALESCE(u.name, '')::TEXT AS account_name

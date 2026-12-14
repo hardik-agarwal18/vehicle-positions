@@ -1057,3 +1057,65 @@ SET outcome_status = 'unobserved',
     outcome_checked_at = now()
 WHERE trip_id = sqlc.arg(trip_id)
   AND outcome_status = 'pending';
+
+-- name: ListArrivalForecastAccuracy :many
+-- Summarize forecasts created in [start_at, end_at), keeping all five horizon
+-- buckets in the result even when a bucket has no forecasts.
+WITH horizon_buckets AS (
+    SELECT generate_series(0, 4)::SMALLINT AS horizon_bucket
+),
+forecast_errors AS (
+    SELECT
+        horizon_bucket,
+        outcome_status,
+        EXTRACT(EPOCH FROM (predicted_arrival_at - actual_arrival_at))::DOUBLE PRECISION AS signed_error_seconds
+    FROM arrival_forecasts
+    WHERE forecasted_at >= sqlc.arg(start_at)
+      AND forecasted_at < sqlc.arg(end_at)
+)
+SELECT
+    b.horizon_bucket,
+    COUNT(f.horizon_bucket)::BIGINT AS total_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'observed')::BIGINT AS observed_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'pending')::BIGINT AS pending_forecasts,
+    COUNT(*) FILTER (WHERE f.outcome_status = 'unobserved')::BIGINT AS unobserved_forecasts,
+
+        CAST(
+        COALESCE(
+            AVG(ABS(f.signed_error_seconds))
+                FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS mean_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            PERCENTILE_CONT(0.5) WITHIN GROUP (
+                ORDER BY ABS(f.signed_error_seconds)
+            ) FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS median_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            PERCENTILE_CONT(0.9) WITHIN GROUP (
+                ORDER BY ABS(f.signed_error_seconds)
+            ) FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS p90_absolute_error_seconds,
+
+    CAST(
+        COALESCE(
+            AVG(f.signed_error_seconds)
+                FILTER (WHERE f.outcome_status = 'observed'),
+            0::DOUBLE PRECISION
+        ) AS DOUBLE PRECISION
+    ) AS mean_signed_bias_seconds
+
+FROM horizon_buckets b
+LEFT JOIN forecast_errors f
+    ON f.horizon_bucket = b.horizon_bucket
+GROUP BY b.horizon_bucket
+ORDER BY b.horizon_bucket;
