@@ -55,6 +55,7 @@ var adminRoutes = []struct {
 	{"GET", "/api/v1/admin/alerts"},
 	{"GET", "/api/v1/admin/reports/service"},
 	{"GET", "/api/v1/admin/reports/drivers"},
+	{"GET", "/api/v1/admin/arrivals/accuracy"},
 	{"GET", "/api/v1/admin/health"},
 	{"GET", "/api/v1/admin/users"},
 	{"GET", "/api/v1/admin/users/1"},

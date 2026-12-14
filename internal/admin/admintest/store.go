@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/OneBusAway/vehicle-positions/internal/alerting"
+	"github.com/OneBusAway/vehicle-positions/internal/arrivals"
 	"github.com/OneBusAway/vehicle-positions/internal/audit"
 	"github.com/OneBusAway/vehicle-positions/internal/model"
 	"github.com/OneBusAway/vehicle-positions/internal/notices"
@@ -183,6 +184,10 @@ func (n *NoopStore) CountActiveVehicles(_ context.Context) (int, error) {
 
 func (n *NoopStore) CountActiveTrips(_ context.Context) (int, error) {
 	return 0, nil
+}
+
+func (n *NoopStore) ListArrivalForecastAccuracy(_ context.Context, startAt, endAt time.Time) (arrivals.ForecastAccuracyReport, error) {
+	return arrivals.ForecastAccuracyReport{StartAt: startAt.UTC(), EndAt: endAt.UTC(), Buckets: make([]arrivals.ForecastAccuracyBucket, 0)}, nil
 }
 
 func (n *NoopStore) ListTrips(_ context.Context, _ model.TripFilter) ([]model.TripSummary, error) {
